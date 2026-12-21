@@ -81,7 +81,7 @@ check_gateway_home() {
   local pid
   pid=$(gateway_pid) || { echo "no gateway process found"; return 1; }
   [ -n "$pid" ] || { echo "no gateway process found"; return 1; }
-  x "grep -zx 'HOME=/data/home' /proc/$pid/environ" >/dev/null 2>&1 || {
+  docker exec -u node "$NAME" sh -c "grep -zx 'HOME=/data/home' /proc/$pid/environ" >/dev/null 2>&1 || {
     echo "gateway pid $pid missing exact HOME=/data/home in /proc/$pid/environ"; return 1; }
 }
 
