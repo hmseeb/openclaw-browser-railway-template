@@ -94,7 +94,7 @@ Only people you approve can talk to your bot. The Control UI is on a public HTTP
 
 **Updating**
 
-New deploys are pinned to a tested image tag, for example `2026.11.5-r1`. To update, set the service's image to a newer tag from the [image page](https://github.com/hmseeb/openclaw-browser-railway-template/pkgs/container/openclaw-browser-railway) and redeploy.
+New deploys are pinned to a tested image tag, for example `2026.12.16-r1`. To update, set the service's image to a newer tag from the [image page](https://github.com/hmseeb/openclaw-browser-railway-template/pkgs/container/openclaw-browser-railway) and redeploy.
 
 **Troubleshooting**
 

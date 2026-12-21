@@ -3,9 +3,10 @@
 so the description and the top of the readme must say Hobby plan and about 2 GB RAM, and
 the templates must pin a versioned image tag that CI pushed (not :latest).
 
-Usage: test/listing_test.py
+Usage: [EXPECT_VERSION=2026.12.16] test/listing_test.py
 """
 import json
+import os
 import pathlib
 import re
 import sys
@@ -22,6 +23,16 @@ def check(name, ok):
     fails += not ok
 
 
+def ver(s):
+    return tuple(int(x) for x in s.split("."))
+
+
+dockerfile_default = re.search(r"ARG OPENCLAW_VERSION=(\S+)", (ROOT / "Dockerfile").read_text()).group(1)
+# EXPECT_VERSION=2026.12.16 test/listing_test.py: the Browser sheet (both listings that use it)
+# must pin exactly that upstream release. Opt-in, so the daily CI build of a new upstream
+# release is not blocked before the templates are bumped and tested.
+expect = os.environ.get("EXPECT_VERSION", "").lstrip("v")
+
 for sheet in (ROOT, ROOT / "dashboard"):
     t = json.loads((sheet / "template.json").read_text())
     d = desc.get(t["name"], "")
@@ -32,9 +43,17 @@ for sheet in (ROOT, ROOT / "dashboard"):
     check(f"{t['name']}: description says Hobby and 2 GB", "Hobby" in d and "2 GB" in d)
     check(f"{t['name']}: readme opens with the Hobby plan and 2 GB RAM", "Hobby" in head and "2 GB" in head)
     check(f"{t['name']}: image pinned to <version>-r<revision>",
-          re.fullmatch(r"\d{4}\.\d+\.\d+-r" + (ROOT / "REVISION").read_text().strip(), tag) is not None)
-    check(f"{t['name']}: pinned version matches the Dockerfile default",
-          tag.split("-r")[0] in (ROOT / "Dockerfile").read_text())
+          re.fullmatch(r"\d{4}\.\d+\.\d+-r\d+", tag) is not None)
+    if sheet == ROOT:
+        check(f"{t['name']}: pinned tag is <Dockerfile default>-r<REVISION>",
+              tag == f"{dockerfile_default}-r{(ROOT / 'REVISION').read_text().strip()}")
+        if expect:
+            check(f"{t['name']}: pinned to OpenClaw {expect}", tag.split("-r")[0] == expect)
+    else:
+        # The Dashboard listing is bumped and published on its own schedule; it may lag the
+        # Dockerfile default but must never pin a version CI has not built yet.
+        check(f"{t['name']}: pinned version not ahead of the Dockerfile default",
+              ver(tag.split("-r")[0]) <= ver(dockerfile_default))
 
 # Third listing: same Browser sheet, Telegram-first name, readme and description.
 TG = "OpenClaw AI Agent (Telegram + Browser)"

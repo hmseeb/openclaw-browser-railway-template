@@ -38,17 +38,64 @@ boot() {
 }
 x() { docker exec "$NAME" sh -c "$1"; }
 
+# Locate the real gateway PID from /proc instead of grepping ps output, which
+# can match this probe's own `sh -c` command line. 2026.11 set process.title to
+# openclaw-gateway; 2026.12.16 preserves Linux foreground argv instead
+# (node openclaw.mjs gateway). Exclude the probe and its parent.
+gateway_pid() {
+  x '
+    for d in /proc/[0-9]*; do
+      pid=${d#/proc/}
+      [ "$pid" = "$$" ] && continue
+      [ "$pid" = "${PPID:-}" ] && continue
+      args=$(tr "\0" "\n" < "$d/cmdline" 2>/dev/null) || continue
+      a0=$(printf "%s\n" "$args" | sed -n 1p)
+      a1=$(printf "%s\n" "$args" | sed -n 2p)
+      a2=$(printf "%s\n" "$args" | sed -n 3p)
+      case "$a0" in
+        openclaw-gateway|*/openclaw-gateway) printf "%s\n" "$pid"; exit 0 ;;
+        node|*/node)
+          if [ "${a1##*/}" = openclaw.mjs ] && [ "$a2" = gateway ]; then
+            printf "%s\n" "$pid"; exit 0
+          fi
+          case "$a1" in
+            openclaw-gateway|*/openclaw-gateway) printf "%s\n" "$pid"; exit 0 ;;
+          esac ;;
+      esac
+    done
+    exit 1
+  '
+}
+check_gateway_uid() {
+  local pid node_uid real_uid effective_uid
+  pid=$(gateway_pid) || { echo "no gateway process found"; return 1; }
+  [ -n "$pid" ] || { echo "no gateway process found"; return 1; }
+  node_uid=$(x 'id -u node')
+  real_uid=$(x "awk '/^Uid:/ {print \$2}' /proc/$pid/status")
+  effective_uid=$(x "awk '/^Uid:/ {print \$3}' /proc/$pid/status")
+  [ -n "$node_uid" ] && [ "$node_uid" != 0 ] || { echo "node uid lookup failed: $node_uid"; return 1; }
+  [ "$real_uid" = "$node_uid" ] && [ "$effective_uid" = "$node_uid" ] || {
+    echo "gateway pid $pid real_uid=$real_uid effective_uid=$effective_uid want node=$node_uid"; return 1; }
+}
+check_gateway_home() {
+  local pid
+  pid=$(gateway_pid) || { echo "no gateway process found"; return 1; }
+  [ -n "$pid" ] || { echo "no gateway process found"; return 1; }
+  x "grep -zx 'HOME=/data/home' /proc/$pid/environ" >/dev/null 2>&1 || {
+    echo "gateway pid $pid missing exact HOME=/data/home in /proc/$pid/environ"; return 1; }
+}
+
 # Railway volumes are root-owned and ship a lost+found directory.
 docker volume create "$VOL" >/dev/null
 docker run --rm -v "$VOL:/data" --user root --entrypoint sh "$IMG" -c 'mkdir /data/lost+found && chown root:root /data' >/dev/null 2>&1
 
 check "first boot reaches /startupz on a root-owned volume" boot
-check "gateway runs as node, not root" "x 'ps -eo user=,args= | grep -q \"^node *openclaw-gateway\"'"
+check "gateway runs as node, not root" check_gateway_uid
 check "listens on IPv4 (Railway healthchecker)" "x 'curl -sf http://127.0.0.1:8080/healthz'"
 check "config seeded with gateway.mode local" "x 'grep -q \"\\\"mode\\\": \\\"local\\\"\" /data/.openclaw/openclaw.json'"
 check "gateway token is an env ref, not plaintext" "x '! grep -q $TOKEN /data/.openclaw/openclaw.json'"
 check "publicOrigin set from RAILWAY_PUBLIC_DOMAIN" "x 'grep -q https://example.up.railway.app /data/.openclaw/openclaw.json'"
-check "HOME persists on the volume" "docker exec -u node $NAME sh -c 'grep -qz ^HOME=/data/home\$ /proc/\$(pgrep -u node -f ^openclaw-gateway)/environ'"
+check "HOME persists on the volume" check_gateway_home
 check "homebrew lives on the volume" "x 'test -x /data/.linuxbrew/bin/brew && readlink /home/linuxbrew/.linuxbrew | grep -q /data/.linuxbrew'"
 if [ "$EXPECT_BROWSER" = 1 ]; then
   check "browser tool launches Chromium and opens a page" "docker exec -u node -e HOME=/data/home -e OPENCLAW_STATE_DIR=/data/.openclaw -w /app $NAME sh -c 'for i in 1 2 3; do node openclaw.mjs browser open https://example.com --json 2>&1 | grep -q tabId && exit 0; sleep 10; done; exit 1'"
