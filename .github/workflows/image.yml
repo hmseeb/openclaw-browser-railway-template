@@ -25,6 +25,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    # A ship/* branch is a pre-merge verification run: build the browser image
+    # only. Its push step publishes only the new immutable tag.
+    if: matrix.variant == '-browser' || !startsWith(github.ref, 'refs/heads/ship/')
     strategy:
       fail-fast: false
       matrix:
@@ -47,6 +50,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           INPUT: ${{ github.event.inputs.version }}
         run: |
+          if [[ "$GITHUB_REF" == refs/heads/ship/* && -z "$INPUT" ]]; then
+            echo "ship/* workflow_dispatch requires an explicit version input" >&2
+            exit 1
+          fi
           latest="$(gh release view -R openclaw/openclaw --json tagName --jq .tagName)"
           latest="${latest#v}"
           v="${INPUT:-$latest}"
@@ -56,6 +63,8 @@ jobs:
           echo "OpenClaw $v"
 
       - name: Listing checks (pinned tags, Hobby-plan notice)
+        env:
+          EXPECT_VERSION: ${{ startsWith(github.ref, 'refs/heads/ship/') && steps.v.outputs.version || '' }}
         run: python3 test/listing_test.py
 
       # The templates pin <version>-r<REVISION>, so that tag is never overwritten by
@@ -79,14 +88,23 @@ jobs:
         run: test/contract.sh candidate
 
       - name: Push
-        if: steps.skip.outputs.skip != 'true' && (steps.skip.outputs.exists != 'true' || github.event_name == 'workflow_dispatch')
+        if: steps.skip.outputs.skip != 'true' && (steps.skip.outputs.exists != 'true' || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/ship/')))
         run: |
           echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           # <version>-r<REVISION> is what the templates pin; bump REVISION when this
           # repo's layer changes for an upstream version that was already pushed.
           # <version> and latest keep moving for older deployers.
-          tags="${{ steps.v.outputs.version }} ${{ steps.v.outputs.version }}-r$(cat REVISION)"
-          [ "${{ steps.v.outputs.is_latest }}" = true ] && tags="$tags latest"
+          if [[ "$GITHUB_REF" == refs/heads/ship/* ]]; then
+            immutable="$IMAGE:${{ steps.v.outputs.version }}-r$(cat REVISION)"
+            if docker manifest inspect "$immutable" >/dev/null 2>&1; then
+              echo "refusing to overwrite existing immutable tag: $immutable" >&2
+              exit 1
+            fi
+            tags="${{ steps.v.outputs.version }}-r$(cat REVISION)"
+          else
+            tags="${{ steps.v.outputs.version }} ${{ steps.v.outputs.version }}-r$(cat REVISION)"
+            [ "${{ steps.v.outputs.is_latest }}" = true ] && tags="$tags latest"
+          fi
           for tag in $tags; do
             docker tag candidate "$IMAGE:$tag"
             docker push "$IMAGE:$tag"
